@@ -1,5 +1,11 @@
 # NEXT
 
+## 2026-12-12 (scheduled run): project write-up
+- **Built:** `docs/BRIEF.md` ("saas-foundation in Brief", opens with the At-a-glance block) and `docs/WRITEUP.md`, on branch `docs/writeup-2026-12-11` from `main` `c7a9e3b` (`v1.7.0`). Docs only; no tag, no `FOUNDATION_VERSION`/`CHANGELOG.md` change.
+- **Decided:** spec D-32 (format copied from the batch-A write-ups because countersign returned 403; decision placed in `FOUNDATION_SPEC.md` §0 as the next number after the addendum's D-31; doc/code mismatches listed, not fixed).
+- **Left open (Shane):** merge the draft PR (production repo); fix or accept the stale docs the write-up lists (README `CLONES.md` link and INV range, BACKLOG F-01/F-02, the 2026-11-17 headers below, which predate v1.7.0's merge).
+- **Gate:** no markdown lint script; diff is 4 markdown files. CI result in the PR body.
+
 ## ▶ 2026-11-17: v1.7.0 PR open (branch `security/v1.7.0`): A-04, A-08 (owner decisions 2026-11-17)
 Webhook endpoints are disabled with their creator's membership; a demotion below `apikeys.manage` revokes keys and disables
 endpoints. One migration (guarded; backfills creators from the audit log and disables orphans), one breaking change

@@ -68,9 +68,11 @@ commit the migration; INV-30 fails until you do. The pooler accepts an SQL-creat
 - `src/modules/{billing,notifications}/`: optional, deletable.
 - `src/app/`: routes. `src/app/cron-jobs.ts` is where a clone adds its own cron work. `src/app/org-hooks.ts` holds the
   clone's org hooks: `beforeOrgDelete` (runs before an org is deleted; throwing stops it) and `filterListedOrgs` (which of a
-  user's orgs `/onboarding` and `/demo` list; default all, and it can only hide, never add — D-22).
+  user's orgs `/onboarding` and `/demo` list; default all, and it can only hide, never add — D-22) and `afterSignIn` (where a
+  signed-in user lands; default `/onboarding`; only a same-origin path is taken — v1.7.1, D-36).
 - `prisma/schema/`: `core.prisma` plus one file per module. A clone's tables get their own file and migrations.
-- `tests/invariants/`: the security rules as tests. `tests/fixtures/app.ts` holds a clone's harness rows.
+- `tests/invariants/`: the security rules as tests. `tests/fixtures/app.ts` holds a clone's harness rows. The action sweep's
+  time budget is 180 s; a clone can set `FOUNDATION_ACTION_HARNESS_MS` (milliseconds) in its CI file (v1.7.1, D-34).
 
 ## Removing a module
 

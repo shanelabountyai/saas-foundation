@@ -2,6 +2,61 @@
 
 Entries prefixed `security:` are mandatory for anything touching an invariant. Clones must take a `security:` release within 7 days.
 
+## 1.7.1 (unreleased: draft PR, not tagged)
+
+Not `security:` (decision D-38): the dependency advisories are in dev tooling that never ships (prisma CLI's config
+loader, dotenv-cli, eslint), and the harness change alters how fast the action invariants run, not what they check.
+Shane may re-label it. **No migration. No env value required.** One new clone-owned export (`afterSignIn`); `tsc` fails
+until the clone has it.
+
+- **The action sweep is fast again (#30, #32).** `tests/invariants/harness.ts` emptied all tables with `TRUNCATE` and
+  reseeded before every call; that was most of the sweep's time and grew with tables × calls. Now a call that wrote
+  nothing undoes only what the harness wrote (its session, the user's last-sign-in columns, rate-limit rows), and the next
+  call reuses the database only if a snapshot of every table, `RateLimit` included, equals the one taken right after the
+  seed, and the seed is under 60 s old (`REUSE_MAX_AGE_MS`); anything else reseeds. The snapshot is one query. Findings are
+  unchanged: identical with reuse and with a forced reseed on every call, across `src/` and the 7 controls (independent
+  review). Measured in this run's sandbox (Postgres 16, not CI): template 11.6 s → 3.2 s; knotwork (141 exports,
+  75 tables) 160.8 s and 172.9 s → 26.8 s and 27.0 s (73 seeds and 603 reuses of 676 calls). Limit: the snapshot covers
+  the current schema only, as before; a row in another schema written by a call that wrote nothing in this one would
+  carry into the next call.
+- **The sweep's time budget is the clone's (#32).** `FOUNDATION_ACTION_HARNESS_MS` (whole milliseconds) sets it; unset or
+  empty is 180 000, as before; anything else fails the test file rather than being guessed. Set it in the clone's own CI
+  file (`env:` on the `npx vitest run` step) only if the sweep still needs it.
+- **`afterSignIn` (#31): a clone decides where a signed-in user lands.** New clone-owned export in `src/app/org-hooks.ts`;
+  the template's returns `/onboarding`, so nothing moves until a clone edits it. Used by the magic link, SSO callback,
+  `/demo` sign-in, TOTP, recovery code, and `/login/mfa` when already verified (an SSO connection test still goes to its
+  settings page). Core (`src/core/auth/landing.ts`) accepts only a same-origin path: a URL, `//host`, a backslash,
+  whitespace or a control character, a non-string, an empty or over-2048 value, or dot segments that normalise to `//`
+  land on `/onboarding` instead, and so does a hook that throws or takes over 2 s (`LANDING_HOOK_MS`); each is logged by
+  type or error name only. A session still pending TOTP never reaches the hook. A landing grants nothing: the page there
+  still runs membership, Require SSO and MFA checks. The hook gets a frozen `{ userId, email, method, isDemo }`; keep it
+  quick and without side effects (it also runs on a GET of `/login/mfa`). "Your orgs" links stay `/onboarding`.
+- **Dependency advisories (#6).** `npm audit --omit=dev`: 4 (1 critical, 3 high) → 0. `cross-spawn` 7.0.6 → 7.1.2
+  (lockfile only; critical, Windows-only command injection). `effect` 3.20.0 → 3.22.1 through
+  `"overrides": { "effect": "3.22.1" }` (high, ReDoS): `@prisma/config` 7.10.1 pins 3.20.0 exactly and npm's own fix was a
+  major downgrade to prisma 6.12.0. Left: 7 moderate in lint tooling (`minimatch` via `typescript-eslint`, BACKLOG F-16).
+  #6's original list (`next` ≤16.3.7, `sharp`, `mysql2`, `deepmerge-ts`, `source-map-js`, 2026-10-20) no longer appears.
+- Tests carried from closed PR #28, whose fixes landed through #27 (v1.7.0) with these two proofs missing: two orgs
+  verifying one domain at once (INV-35; red with the unique index dropped or the P2002 mapping removed) and
+  `AiHold.costMicros` 0 and −1 refused by the CHECK (INV-39).
+
+### Clone impact (what each clone does on rollout)
+
+1. Merge as usual (`git merge v1.7.1`, or apply the diff in a tree-copied clone). Expect conflicts only in
+   `package.json`/`package-lock.json` and, in a clone that removed `sso`, a modify/delete on
+   `tests/invariants/inv-35-38-sso.test.ts`: keep it deleted.
+2. `src/app/org-hooks.ts` (clone-owned): add the `afterSignIn` export and its `SignedIn` type import (copy the template's
+   lines). Without it `tsc` fails on the sign-in routes. A clone that wants a different landing returns its path there;
+   reading memberships before an org is chosen needs `asSystem`, so also name `src/app/org-hooks.ts` below "clone entries
+   below" in `src/core/db/cross-org.ts` with its reason (INV-32), the line ending `// app` so drift accepts it.
+3. `package.json`: keep the clone's own lines and add `"overrides": { "effect": "3.22.1" }`; then `npm install` and
+   commit the lockfile. Drop the override when prisma's own `@prisma/config` allows effect ≥3.22.1 (BACKLOG F-19).
+4. `FOUNDATION_VERSION` becomes `v1.7.1`; `npm run foundation:drift` must be clean.
+5. Optional: if the action sweep still nears its limit, set `FOUNDATION_ACTION_HARNESS_MS` in the clone's CI file.
+   knotwork (126+ actions, the clone that filed #30/#32) took the release in a scratch copy with no code change: lint 0,
+   typecheck 0, vitest off leg 99 files 1854 passed / 68 skipped (on v1.7.0 the same machine had 2 failures: the sweep
+   timed out at 180 s, then a deadlock in the next test), sweep 35-41 s.
+
 ## 1.7.0 (2026-11-18)
 
 security: the owner decisions on audit A-04 and A-08 (2026-11-17): a credential does not outlive the right that made it.

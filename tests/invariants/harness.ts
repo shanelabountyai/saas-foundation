@@ -117,12 +117,54 @@ async function seed() {
   }
 }
 
-async function snapshot() {
-  const tables = (await allTables()).filter((t) => t !== 'RateLimit'); // a counted hit is not a write
-  const rows = await Promise.all(
-    tables.map((t) => db.$queryRawUnsafe<{ j: string }[]>(`SELECT coalesce(json_agg(x ORDER BY x::text)::text, '[]') AS j FROM "${t}" x`)),
-  );
-  return rows.map((r, i) => `${tables[i]}:${r[0]!.j}`).join('\n');
+/** Every table's rows as text, in one round trip (v1.7.1: it was one query per table). `all` keeps RateLimit, which a
+ *  call's own outcome ignores (a counted hit is not a write) but the reset below does not. */
+async function snapshot(all = false) {
+  const tables = (await allTables()).filter((t) => all || t !== 'RateLimit');
+  const cols = tables.map((t, i) => `(SELECT coalesce(json_agg(x ORDER BY x::text)::text, '[]') FROM "${t}" x) AS "t${i}"`);
+  const [row] = await db.$queryRawUnsafe<Record<string, string>[]>(`SELECT ${cols.join(', ')}`);
+  return tables.map((t, i) => `${t}:${row![`t${i}`]}`).join('\n');
+}
+
+// ---- reset between calls (v1.7.1, #30/#32). Every call still starts from exactly the seeded database; what changed is
+// how that is reached. Emptying every table with TRUNCATE before every call was most of the sweep's time, and it grows
+// with the number of tables as well as actions. Now a call that wrote nothing undoes only what the harness itself wrote
+// (its session, the user's last-sign-in columns, rate-limit counters), and the next call reuses the database only when a
+// snapshot of every table, RateLimit included, is identical to the one taken right after seed(). Anything else reseeds.
+export const harnessStats = { seeds: 0, reused: 0 };
+let seeded: string | undefined;
+
+export async function fresh(force = false) {
+  if (!force && seeded !== undefined && (await snapshot(true)) === seeded) {
+    harnessStats.reused++;
+    return;
+  }
+  seeded = undefined;
+  await seed();
+  harnessStats.seeds++;
+  seeded = await snapshot(true);
+}
+
+/** Signs in as `userId` and returns how to undo exactly that: the session row and the user's last-sign-in columns
+ *  (`updatedAt` included). */
+async function signInUndoably(userId: string, mfa: boolean): Promise<() => Promise<void>> {
+  const [was] = await db.$queryRaw<{ a: Date | null; m: string | null; u: Date }[]>`SELECT "lastSignInAt" AS a, "lastSignInMethod" AS m, "updatedAt" AS u FROM "User" WHERE id = ${userId}::uuid`;
+  const token = await signInAs(userId, { mfa });
+  return async () => {
+    await db.session.deleteMany({ where: { hash: hashToken(token) } });
+    // Raw, so Prisma's @updatedAt does not stamp the restore itself.
+    await db.$executeRaw`UPDATE "User" SET "lastSignInAt" = ${was!.a}, "lastSignInMethod" = ${was!.m}, "updatedAt" = ${was!.u} WHERE id = ${userId}::uuid`;
+  };
+}
+
+/** The time budget of the whole sweep. 180 s unless the clone sets FOUNDATION_ACTION_HARNESS_MS (milliseconds, a positive
+ *  integer) in its own CI file or shell; unset or empty means the default. Anything else throws, so a typo is not a
+ *  silent default. Only the budget is the clone's; what each call is checked against is not. */
+export function actionHarnessMs(e: Record<string, string | undefined> = process.env): number {
+  const v = e.FOUNDATION_ACTION_HARNESS_MS;
+  if (v === undefined || v === '') return 180_000;
+  if (!/^[1-9][0-9]*$/.test(v)) throw new Error(`FOUNDATION_ACTION_HARNESS_MS must be a whole number of milliseconds, got ${JSON.stringify(v)}`);
+  return Number(v);
 }
 
 // Where the guards send a caller they refuse. Any other redirect is an action's success.
@@ -130,9 +172,9 @@ const GUARD_REDIRECTS = ['/login', '/login/mfa', '/account/security?mfa=required
 type Outcome = { kind: 'ok' | 'refused' | 'guard' | 'notFound' | 'error'; detail?: unknown; changed: boolean };
 
 async function call(fn: Action, as: string | null, input: unknown, mfa = true): Promise<Outcome> {
-  await seed();
+  await fresh();
   jar.clear();
-  if (as) await signInAs(as, { mfa });
+  const undo = as ? await signInUndoably(as, mfa) : async () => {};
   const before = await snapshot();
   let o: Omit<Outcome, 'changed'>;
   try {
@@ -142,7 +184,12 @@ async function call(fn: Action, as: string | null, input: unknown, mfa = true): 
     if (e instanceof NavSignal) o = e.kind === 'notFound' ? { kind: 'notFound' } : { kind: GUARD_REDIRECTS.includes(e.to!) ? 'guard' : 'ok', detail: e.to };
     else o = { kind: 'error', detail: `${(e as Error).name}: ${(e as Error).message}` };
   }
-  return { ...o, changed: (await snapshot()) !== before };
+  const changed = (await snapshot()) !== before;
+  if (!changed) {
+    await undo();
+    await db.rateLimit.deleteMany({}); // seed() leaves it empty; fresh() still checks
+  }
+  return { ...o, changed };
 }
 
 // ---- input from the schema: each ref('<model>') field gets a fixture id, others a valid value
@@ -190,7 +237,7 @@ const refused = (o: Outcome) => o.kind !== 'ok' && o.kind !== 'refused' && !o.ch
 
 export async function runInvariants(found: Found[]): Promise<Finding[]> {
   const findings: Finding[] = [];
-  await seed(); // fills `refs`, which generate() reads
+  await fresh(true); // fills `refs`, which generate() reads
   for (const { file, name, fn } of found) {
     const action = `${file}#${name}`;
     const spec = (fn as Partial<Action>)?.spec;

@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import '@/app/modules'; // registers the hooks, as the sign-in routes do
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sealSecret } from '@/core/auth/secret-box';
+import { safeLandingPath } from '@/core/auth/landing';
 import { redeemLink, requestLink } from '@/core/auth/link';
 import { resolveSso } from '@/core/auth/sso-hook';
 import { createSession, SESSION_COOKIE } from '@/core/auth/session';
@@ -19,6 +20,19 @@ import { makeUser, resetAuthTables, signInAs } from '../helpers/auth';
 import { jar, NavSignal } from '../helpers/next';
 import { addMember, actAs, makeOrg } from '../helpers/org';
 import { startOidcMock, type MockUser, type OidcMock } from '../helpers/oidc-mock';
+
+// v1.7.1 (#31): the clone's afterSignIn, passed through to the real one unless a test sets `landing.fn`.
+const landing = vi.hoisted(() => ({ fn: null as null | ((u: unknown) => unknown), calls: [] as unknown[] }));
+vi.mock('@/app/org-hooks', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/app/org-hooks')>();
+  return {
+    ...real,
+    afterSignIn: (u: Parameters<typeof real.afterSignIn>[0]) => {
+      landing.calls.push(u);
+      return landing.fn ? landing.fn(u) : real.afterSignIn(u);
+    },
+  };
+});
 
 // Addendum §3, §8 and §10.2-3, against the local mock provider. Module invariants: they go with the `sso` module.
 let mock: OidcMock;
@@ -194,6 +208,39 @@ describe('INV-35: no join outside the org’s verified domains', () => {
     const other = await makeOrg('sso-b');
     const d = await db.ssoDomain.create({ data: { orgId: other.id, domain: DOMAIN } }); // unverified: allowed beside A's
     await expect(db.ssoDomain.update({ where: { id: d.id }, data: { verifiedAt: now() } })).rejects.toMatchObject({ code: 'P2002' });
+  });
+
+  it('two orgs verifying one domain at once: exactly one wins, the other gets the usual refusal (v1.7.1, from PR #28)', async () => {
+    // The pre-check in verifyDomain passes for both; the partial unique index decides, and its P2002 becomes the refusal.
+    const DUP = 'dup.example';
+    const claimant = async (slug: string) => {
+      const o = await makeOrg(slug);
+      const owner = await addMember(o.id, 'owner', `owner@${slug}.example`);
+      const ctx = await actAs(owner.id, o.slug);
+      await addDomain(ctx, DUP);
+      return { o, ctx, id: (await db.ssoDomain.findFirstOrThrow({ where: { orgId: o.id } })).id };
+    };
+    const [a, b] = [await claimant('dup-a'), await claimant('dup-b')];
+    const real = dns.resolveTxt;
+    try {
+      // Both lookups are held until both have started, so both pre-checks run before either write: the race, every time.
+      let release!: () => void;
+      const both = new Promise<void>((r) => (release = r));
+      let started = 0;
+      dns.resolveTxt = async () => {
+        if (++started === 2) release();
+        await both;
+        return [[txtValue(a.o.id, DUP)], [txtValue(b.o.id, DUP)]];
+      };
+      const r = await Promise.allSettled([verifyDomain(a.ctx, a.id), verifyDomain(b.ctx, b.id)]);
+      expect(r.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+      const lost = r.find((x) => x.status === 'rejected') as PromiseRejectedResult;
+      expect(lost.reason).toBeInstanceOf(Refused);
+      expect(String(lost.reason.message)).toMatch(/Another org/);
+      expect(await db.ssoDomain.count({ where: { domain: DUP, verifiedAt: { not: null } } })).toBe(1);
+    } finally {
+      dns.resolveTxt = real;
+    }
   });
 
   it('a verified domain whose TXT record goes missing is unverified after the grace period, and audited (v1.7.0)', async () => {
@@ -511,5 +558,65 @@ describe('Require SSO v1.6.5: per org, by domain, enforced at the guard', () => 
     advanceClock(24 * 3600_000 + 60_000);
     await signInAs(owner.id, { mfa: true });
     await expect(requireOrg(org.slug)).rejects.toMatchObject({ kind: 'redirect' });
+  });
+});
+
+describe('v1.7.1 (#31): the SSO callback lands where the clone’s afterSignIn says; a landing grants nothing', () => {
+  const callback = async (params: URLSearchParams) => (await import('@/app/(public)/login/sso/callback/route')).GET(new Request(`${env.APP_URL}/login/sso/callback?${params}`));
+  const location = (res: Response) => {
+    expect(res.status).toBe(303);
+    const u = new URL(res.headers.get('location')!);
+    expect(u.origin).toBe(new URL(env.APP_URL).origin);
+    return u.pathname + u.search;
+  };
+  const viaProvider = async (test = false) => {
+    const url = await startSso(org.slug, { ip: randomUUID(), test });
+    const res = await fetch(url!, { redirect: 'manual' });
+    return new URL(res.headers.get('location')!).searchParams;
+  };
+  beforeEach(() => {
+    landing.fn = null;
+    landing.calls = [];
+  });
+
+  it('the clone’s own hook (the template’s: /onboarding, as before)', async () => {
+    const to = location(await callback(await viaProvider()));
+    expect(landing.calls).toEqual([expect.objectContaining({ email: ALICE.email, method: 'sso', isDemo: false })]);
+    const own = (await vi.importActual<typeof import('@/app/org-hooks')>('@/app/org-hooks')).afterSignIn;
+    expect(to).toBe(safeLandingPath(await own(landing.calls[0] as Parameters<typeof own>[0])) ?? '/onboarding');
+  });
+
+  it('a clone hook sends the person to their org', async () => {
+    landing.fn = () => `/o/${org.slug}`;
+    expect(location(await callback(await viaProvider()))).toBe(`/o/${org.slug}`);
+    expect(jar.has(SESSION_COOKIE)).toBe(true);
+  });
+
+  it('an unsafe answer lands on /onboarding', async () => {
+    landing.fn = () => '//evil.example/';
+    expect(location(await callback(await viaProvider()))).toBe('/onboarding');
+  });
+
+  it('a connection test still goes to the SSO settings page; the hook is not asked', async () => {
+    await db.ssoConnection.update({ where: { orgId: org.id }, data: { enabledAt: null } });
+    landing.fn = () => '/elsewhere';
+    expect(location(await callback(await viaProvider(true)))).toMatch(new RegExp(`^/o/${org.slug}/settings/sso\\?test=`));
+    expect(landing.calls).toHaveLength(0);
+  });
+
+  it('Require SSO: a refused link never reaches the hook; a link session the hook lands in the org is sent to SSO', async () => {
+    const member = await addMember(org.id, 'member', `member@${DOMAIN}`);
+    await db.ssoConnection.update({ where: { orgId: org.id }, data: { required: true, requiredAt: now(), requiredById: null } });
+    landing.fn = () => `/o/${org.slug}`;
+    const t = newToken();
+    await db.loginToken.create({ data: { hash: hashToken(t), purpose: 'login', email: member.email, userId: member.id, createdAt: now(), expiresAt: new Date(now().getTime() + 900_000) } });
+    const { POST } = await import('@/app/(public)/login/redeem/route');
+    const res = await POST(new Request(`${env.APP_URL}/login/redeem`, { method: 'POST', headers: { 'sec-fetch-site': 'same-origin' }, body: new URLSearchParams({ token: t }) }));
+    expect(location(res)).toBe('/login?expired=1');
+    expect(landing.calls).toHaveLength(0);
+    await signInAs(member.id, { mfa: true }); // a link session from before Require SSO was switched on
+    const e = await requireOrg(org.slug).then(() => null, (x: unknown) => x);
+    expect(e).toBeInstanceOf(NavSignal);
+    expect((e as NavSignal).to).toBe(`/login/sso/start?org=${org.slug}`);
   });
 });

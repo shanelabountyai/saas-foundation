@@ -1,5 +1,22 @@
 # NEXT
 
+## 2026-12-15 (scheduled run): v1.7.1 built, draft PR on `release/v1.7.1` (not tagged, not rolled out)
+- **PR #28 finding:** nothing to redo. #27 (v1.7.0) shipped A-11, A-14 and the `AiHold` CHECK by other means; two of #28's
+  tests were missing from `main` and are item 0 (spec D-33).
+- **Built:** harness reuse + `FOUNDATION_ACTION_HARNESS_MS` (#30, #32); `afterSignIn` hook (#31); `cross-spawn` 7.1.2 and an
+  `effect` 3.22.1 override (#6); review fixes; CHANGELOG 1.7.1 with "Clone impact"; `FOUNDATION_VERSION` v1.7.1.
+- **Decided:** spec D-33 to D-39 (D-38: not `security:`; v1.7.1 kept though a new required clone export is minor by §3.3).
+- **Left open (Shane):** the `security:` label and the version number (D-38); merge; tag; roll out (knotwork first: it
+  filed #30-#32 and its scratch run took the release with no code change); BACKLOG F-19.
+- **Gate here (sandbox: Postgres 16, migrations by stand-in `psql -1`, `prisma generate` with a stub schema engine,
+  `rsync` installed with apt):** `npm ci` exit 1 (postinstall `prisma generate`: `binaries.prisma.sh` 403);
+  `npm ci --ignore-scripts` 0; lint 0 (0 errors, 1 warning, the same as `main`); typecheck 0; vitest off 45 files,
+  463 passed / 21 skipped (main: 44, 403 / 21); enforce 45 files, 483 / 1 (main: 44, 423 / 1); build 0 (main 0);
+  `foundation:check-modules` 0 (main 0). `npm audit --omit=dev` 0 (main: 4, 1 critical, 3 high). CI results in the PR.
+- **You:** read the PR; decide D-38 (label, version); merge; tag `v1.7.1` and push the tag to the clones that need it in
+  their own repo; roll out with each clone's `afterSignIn` export and the `effect` override (CHANGELOG "Clone impact");
+  close #6, #30, #31, #32 once released (the PR only says "Addresses").
+
 ## 2026-12-12 (scheduled run): project write-up
 - **Built:** `docs/BRIEF.md` ("saas-foundation in Brief", opens with the At-a-glance block) and `docs/WRITEUP.md`, on branch `docs/writeup-2026-12-11` from `main` `c7a9e3b` (`v1.7.0`). Docs only; no tag, no `FOUNDATION_VERSION`/`CHANGELOG.md` change.
 - **Decided:** spec D-32 (format copied from the batch-A write-ups because countersign returned 403; decision placed in `FOUNDATION_SPEC.md` §0 as the next number after the addendum's D-31; doc/code mismatches listed, not fixed).

@@ -1,4 +1,6 @@
 // public: the provider's redirect; the state cookie plus the single-use state row are the credential (INV-37)
+import { afterSignIn } from '@/app/org-hooks';
+import { landingForToken } from '@/core/auth/landing';
 import { setSessionCookie } from '@/core/auth/session';
 import { finishSso } from '@/modules/sso/flow';
 
@@ -8,5 +10,5 @@ export async function GET(req: Request) {
   if (!done) return new Response('Not found', { status: 404 });
   if (done.kind === 'test') return Response.redirect(new URL(`/o/${done.slug}/settings/sso?test=${encodeURIComponent(done.result)}`, req.url), 303);
   await setSessionCookie(done.token);
-  return Response.redirect(new URL('/onboarding', req.url), 303);
+  return Response.redirect(new URL(await landingForToken(done.token, afterSignIn), req.url), 303); // same-origin path (v1.7.1)
 }

@@ -1,5 +1,6 @@
 import { cancelOrgSubscription } from '@/modules/billing/provider'; // billing
 import { endCredentialsOf } from '@/modules/apikeys/keys'; // apikeys
+import type { SignedIn } from '@/core/auth/landing';
 import type { ListedOrg } from '@/core/tenancy/listed';
 import type { MembershipEnded, RoleChanged } from '@/core/tenancy/orgs';
 
@@ -17,6 +18,18 @@ export async function beforeOrgDelete(orgId: string): Promise<void> {
 // it does not stop a member opening `/o/<slug>`, which the clone's own pages decide.
 export async function filterListedOrgs(_userId: string, orgs: readonly ListedOrg[]): Promise<readonly ListedOrg[]> {
   return orgs;
+}
+
+// Clone-owned (v1.7.1): where a fully signed-in user lands, after a magic link, SSO, /demo, a TOTP or recovery code, or
+// /login/mfa when already verified. Return a same-origin path (`/o/acme`); the template refuses anything else (a URL,
+// `//host`, a backslash) and lands on /onboarding instead, as it does if this throws. It is not called while a session
+// waits for its TOTP code. A landing grants nothing: the page there still checks membership, Require SSO and MFA.
+// A clone where most people have one org returns `/o/<slug>` for them and '/onboarding' otherwise; reading a user's
+// memberships before an org is chosen needs asSystem, as /onboarding does, so name this file in the clone entries of
+// src/core/db/cross-org.ts (INV-32). "Your orgs" links and redirects elsewhere stay /onboarding.
+export async function afterSignIn(user: SignedIn): Promise<string> {
+  void user;
+  return '/onboarding';
 }
 
 // Clone-owned (v1.6.0): what ends with a membership (removed, left, or account deleted), in the same transaction. The

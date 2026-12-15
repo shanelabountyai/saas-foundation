@@ -1,4 +1,6 @@
 import { redirect } from 'next/navigation';
+import { afterSignIn } from '@/app/org-hooks';
+import { landingFor } from '@/core/auth/landing';
 import { requireUser } from '@/core/auth/session';
 import { ActionForm } from '@/core/ui/action-form';
 import { signOutPending, submitRecoveryCode, submitTotp } from './actions';
@@ -7,7 +9,7 @@ export const metadata = { title: 'Two-factor sign-in' };
 
 export default async function Mfa({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
   const s = await requireUser({ allowPendingMfa: true });
-  if (!s.totpEnrolled || s.mfaAt) redirect('/onboarding');
+  if (!s.totpEnrolled || s.mfaAt) redirect(await landingFor({ ...s, pendingMfa: false }, afterSignIn)); // already signed in fully (v1.7.1)
   const { error } = await searchParams;
   return (
     <main>

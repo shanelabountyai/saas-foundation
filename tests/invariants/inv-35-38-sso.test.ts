@@ -196,6 +196,39 @@ describe('INV-35: no join outside the org’s verified domains', () => {
     await expect(db.ssoDomain.update({ where: { id: d.id }, data: { verifiedAt: now() } })).rejects.toMatchObject({ code: 'P2002' });
   });
 
+  it('two orgs verifying one domain at once: exactly one wins, the other gets the usual refusal (v1.7.1, from PR #28)', async () => {
+    // The pre-check in verifyDomain passes for both; the partial unique index decides, and its P2002 becomes the refusal.
+    const DUP = 'dup.example';
+    const claimant = async (slug: string) => {
+      const o = await makeOrg(slug);
+      const owner = await addMember(o.id, 'owner', `owner@${slug}.example`);
+      const ctx = await actAs(owner.id, o.slug);
+      await addDomain(ctx, DUP);
+      return { o, ctx, id: (await db.ssoDomain.findFirstOrThrow({ where: { orgId: o.id } })).id };
+    };
+    const [a, b] = [await claimant('dup-a'), await claimant('dup-b')];
+    const real = dns.resolveTxt;
+    try {
+      // Both lookups are held until both have started, so both pre-checks run before either write: the race, every time.
+      let release!: () => void;
+      const both = new Promise<void>((r) => (release = r));
+      let started = 0;
+      dns.resolveTxt = async () => {
+        if (++started === 2) release();
+        await both;
+        return [[txtValue(a.o.id, DUP)], [txtValue(b.o.id, DUP)]];
+      };
+      const r = await Promise.allSettled([verifyDomain(a.ctx, a.id), verifyDomain(b.ctx, b.id)]);
+      expect(r.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+      const lost = r.find((x) => x.status === 'rejected') as PromiseRejectedResult;
+      expect(lost.reason).toBeInstanceOf(Refused);
+      expect(String(lost.reason.message)).toMatch(/Another org/);
+      expect(await db.ssoDomain.count({ where: { domain: DUP, verifiedAt: { not: null } } })).toBe(1);
+    } finally {
+      dns.resolveTxt = real;
+    }
+  });
+
   it('a verified domain whose TXT record goes missing is unverified after the grace period, and audited (v1.7.0)', async () => {
     const real = dns.resolveTxt;
     const row = () => db.ssoDomain.findFirstOrThrow({ where: { orgId: org.id } });

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { notRef } from '@/core/authz/action';
 import { dbSystem as db } from '@/core/db/system';
-import { actionHarnessMs, discover, fresh, generate, harnessStats, inlineUseServer, runInvariants, unguardedEntrypoints } from './harness';
+import { actionHarnessMs, discover, fresh, generate, harnessStats, inlineUseServer, REUSE_MAX_AGE_MS, runInvariants, unguardedEntrypoints } from './harness';
 
 // INV-01 anonymous refused · INV-02 other org's ids refused · INV-03 one secondary id swapped ·
 // INV-04 cross-org ≡ nonexistent · INV-22 unenrolled admin refused. Every 'use server' export in
@@ -106,6 +106,14 @@ describe('harness reset between calls', () => {
     await fresh();
     expect(harnessStats.seeds).toBe(seeds + 3);
     expect(await db.auditEvent.count({ where: { action: 'harness.probe' } })).toBe(0);
+  });
+
+  it('reseeds rows older than REUSE_MAX_AGE_MS even when nothing changed, so a short fixture expiry cannot lapse mid-sweep', async () => {
+    await fresh(true);
+    const seeds = harnessStats.seeds;
+    await fresh(false, 0);
+    expect(harnessStats.seeds).toBe(seeds + 1);
+    expect(REUSE_MAX_AGE_MS).toBe(60_000);
   });
 
   it('reseeds after a control that writes, and every finding is unchanged by reuse', async () => {

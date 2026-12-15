@@ -24,6 +24,8 @@ export async function filterListedOrgs(_userId: string, orgs: readonly ListedOrg
 // /login/mfa when already verified. Return a same-origin path (`/o/acme`); the template refuses anything else (a URL,
 // `//host`, a backslash) and lands on /onboarding instead, as it does if this throws. It is not called while a session
 // waits for its TOTP code. A landing grants nothing: the page there still checks membership, Require SSO and MFA.
+// Keep it a quick read with no side effects: it also runs when a signed-in user opens /login/mfa (a GET anyone can link
+// to), and after 2 s (LANDING_HOOK_MS) the sign-in lands on /onboarding without it.
 // A clone where most people have one org returns `/o/<slug>` for them and '/onboarding' otherwise; reading a user's
 // memberships before an org is chosen needs asSystem, as /onboarding does, so name this file in the clone entries of
 // src/core/db/cross-org.ts (INV-32). "Your orgs" links and redirects elsewhere stay /onboarding.

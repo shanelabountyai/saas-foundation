@@ -131,11 +131,17 @@ async function snapshot(all = false) {
 // with the number of tables as well as actions. Now a call that wrote nothing undoes only what the harness itself wrote
 // (its session, the user's last-sign-in columns, rate-limit counters), and the next call reuses the database only when a
 // snapshot of every table, RateLimit included, is identical to the one taken right after seed(). Anything else reseeds.
+// Two limits, both kept on purpose: (1) rows are also reseeded once they are a minute old, so a fixture with a short
+// expiry (a token, a hold) cannot lapse mid-sweep and make a cross-org call "refused" for the wrong reason; (2) the
+// snapshot sees the tables of the current schema only, as before v1.7.1. A row in another schema, written by a call that
+// wrote nothing in this one, would carry into the next call: a clone with such a schema checks it has no such action.
 export const harnessStats = { seeds: 0, reused: 0 };
+export const REUSE_MAX_AGE_MS = 60_000;
 let seeded: string | undefined;
+let seededAt = 0;
 
-export async function fresh(force = false) {
-  if (!force && seeded !== undefined && (await snapshot(true)) === seeded) {
+export async function fresh(force = false, maxAgeMs = REUSE_MAX_AGE_MS) {
+  if (!force && seeded !== undefined && Date.now() - seededAt < maxAgeMs && (await snapshot(true)) === seeded) {
     harnessStats.reused++;
     return;
   }
@@ -143,6 +149,7 @@ export async function fresh(force = false) {
   await seed();
   harnessStats.seeds++;
   seeded = await snapshot(true);
+  seededAt = Date.now(); // the wall clock, not core/clock: advanceClock in a test must not keep stale rows
 }
 
 /** Signs in as `userId` and returns how to undo exactly that: the session row and the user's last-sign-in columns

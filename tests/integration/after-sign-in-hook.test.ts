@@ -6,7 +6,7 @@
 import { createHmac } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { sealSecret } from '@/core/auth/secret-box';
-import { DEFAULT_LANDING, safeLandingPath, type SignedIn } from '@/core/auth/landing';
+import { DEFAULT_LANDING, landingFor, safeLandingPath, type SignedIn } from '@/core/auth/landing';
 import { requestLink } from '@/core/auth/link';
 import { SESSION_COOKIE } from '@/core/auth/session';
 import { requireOrg } from '@/core/authz/guards';
@@ -37,7 +37,7 @@ const { POST: demoSignin } = await import('@/app/(public)/demo/signin/route');
 const { submitTotp, submitRecoveryCode } = await import('@/app/(public)/login/mfa/actions');
 const { default: MfaPage } = await import('@/app/(public)/login/mfa/page');
 
-const ORIGIN = 'http://localhost:4100';
+const ORIGIN = new URL(env.APP_URL).origin;
 const form = (path: string, fields: Record<string, string>) =>
   new Request(`${ORIGIN}${path}`, { method: 'POST', headers: { 'sec-fetch-site': 'same-origin' }, body: new URLSearchParams(fields) });
 const landed = (res: Response) => {
@@ -195,6 +195,30 @@ describe('a hook that misbehaves lands on /onboarding, and the sign-in still hol
     expect(landed(await redeem(form('/login/redeem', { token: await linkToken('ada@example.test') })))).toBe('/onboarding');
     expect(jar.has(SESSION_COOKIE)).toBe(true);
     expect(await db.session.count()).toBe(1);
+  });
+});
+
+describe('a hook that hangs, or throws something hostile, does not hold the sign-in (v1.7.1 review)', () => {
+  const who = { userId: '00000000-0000-4000-8000-000000000001', email: 'x@example.test', method: 'link' as const, isDemo: false, pendingMfa: false };
+
+  it('past the limit it lands on /onboarding, and a late answer is ignored', async () => {
+    let answer!: (p: string) => void;
+    const hung = new Promise<string>((r) => (answer = r));
+    expect(await landingFor(who, () => hung, 50)).toBe('/onboarding');
+    answer('/o/only-co');
+    expect(await landingFor(who, async () => '/o/only-co', 50)).toBe('/o/only-co');
+  });
+
+  it('a magic link whose hook never answers still signs in, on /onboarding, after LANDING_HOOK_MS', async () => {
+    hook.fn = () => new Promise(() => {});
+    expect(landed(await redeem(form('/login/redeem', { token: await linkToken('ada@example.test') })))).toBe('/onboarding');
+    expect(jar.has(SESSION_COOKIE)).toBe(true);
+  });
+
+  it('a thrown value whose name getter throws', async () => {
+    const hostile = Object.defineProperty({}, 'name', { get: () => { throw new Error('gotcha'); } });
+    expect(await landingFor(who, () => { throw hostile; })).toBe('/onboarding');
+    expect(await landingFor(who, () => { throw new Proxy({}, { get: () => { throw new Error('gotcha'); } }); })).toBe('/onboarding');
   });
 });
 
